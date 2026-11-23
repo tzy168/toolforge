@@ -201,6 +201,7 @@ pnpm installer      # release/ToolForge-Setup-<版本>.exe（单文件自解压�
 - **别在流式输出时强制 `scrollTop` 到底**：用户往上翻着读时硬拽回底部等于不让人看，`scrollBottom()` 只在贴底时才滚。
 - **等待态的心跳只有一个**：`startTicker()` / `stopTicker()` 全局共用一个 100ms 定时器，同时刷新等待秒表和所有 `.call-chip.running` 的耗时。别给每个元素各开一个 `setInterval`——轮次结束忘清一个就是泄漏。
 - **在飞的那一轮存数据，不存 DOM**：`liveRun`（`LiveRun`）记着 taskId、pendingInput、thinking、segments（正文 / 工具 / 思考按产出顺序）。**别把它改回持有 DOM 节点**——`renderHistory()` 会 `inner.innerHTML = ''`，节点立刻成孤儿，事件继续往里写但用户看不到，切回该任务时上下文全空。用户随时可能切走，`renderHistory` 必须靠 liveRun 把这一轮重建出来。
+- **代码块与表格的「外壳」是渲染之后再补的**：`markdownToHtml()` 只负责 marked + 净化；`.code-card`（语言标签 + 复制）与 `.table-wrap` 由 `enhanceMarkdown()` 在 `innerHTML` 赋值之后包上。新增任何渲染模型输出的地方（正文、过程回放、流式片段）都要补这一句，漏了不会报错，只是代码块没有工具条、宽表格撑破版面。
 - **一轮必须有兜底超时**：`armWatchdog()` 到点调 `forceFinish()` 强制解锁。没有它，任何一个卡死的请求都会让 `busy` 永远为 true——之后所有输入被 `if (busy) return` 静默吞掉，用户看到的就是「输入框打不了字」。`?turnTimeout=<ms>` 可覆盖（探针靠它压到 2 秒来验证）。
 - **`busy` 时别静默 return**：`send()` 在忙时会弹提示说明「上一轮还在跑，可以暂停」。静默返回会让人以为输入框坏了。
 - **工具数只数用户工具**：`ForgeState.toolCount` 用 `store.usable() + mcp.listTools()`，**不含**内核元工具（`list_tools`/`tool_search`/`create_tool`）。算进来会和设置页的「工具仓库 N」对不上，看着像数错了。`runLoop` 里的 `step.toolCount` 同理，已排除 `META_TOOL_NAMES`。

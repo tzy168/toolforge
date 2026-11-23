@@ -174,6 +174,140 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string): HTMLEl
   return n;
 };
 
+/**
+ * 内联图标。
+ *
+ * 界面没有打包器、CSP 又禁外链，图标只能用内联 SVG：比 ⚙ / ↑ / ✕ 这些字形
+ * 在各家字体里宽窄不一、基线也不齐（发送钮上尤其明显），画出来才稳定。
+ */
+const ICON = {
+  send: '<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 13V3.6M8 3.6 3.9 7.7M8 3.6l4.1 4.1" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  stop: '<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="4.6" y="4.6" width="6.8" height="6.8" rx="1.4" fill="currentColor"/></svg>',
+  copy: '<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="5.4" y="5.4" width="7.2" height="7.2" rx="1.6" stroke="currentColor" stroke-width="1.3"/><path d="M10.6 3.4H4.9c-.8 0-1.5.7-1.5 1.5v5.7" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>',
+};
+
+/**
+ * 文本剪贴板。
+ *
+ * navigator.clipboard 在 file:// 下通常可用，但窗口失焦或权限被收紧时会 reject；
+ * 退回到 textarea + execCommand 这条老路，至少「复制」不会点了没反应。
+ */
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try {
+      ok = document.execCommand('copy');
+    } catch {
+      ok = false;
+    }
+    ta.remove();
+    return ok;
+  }
+}
+
+/**
+ * 「复制」按完给一次短反馈：成功转绿、失败转红，1.4 秒后复原。
+ * 失败也必须说话——剪贴板被系统挡住时，按了没反应比报错更让人困惑。
+ */
+function flashCopied(btn: HTMLElement, label: HTMLElement | null, ok = true): void {
+  btn.classList.toggle('ok', ok);
+  btn.classList.toggle('bad', !ok);
+  const text = ok ? '已复制' : '复制失败';
+  const prev = label ? label.textContent : btn.textContent;
+  if (label) label.textContent = text;
+  else btn.textContent = text;
+  window.setTimeout(() => {
+    btn.classList.remove('ok', 'bad');
+    if (prev !== null && prev !== undefined) {
+      if (label) label.textContent = prev;
+      else btn.textContent = prev;
+    }
+  }, 1400);
+}
+
+/**
+ * 把 marked 产出的裸 HTML 增强成带工具条的形态：
+ * - 代码块包一层 .code-card：左上语言标签、右上复制（复制的是原文，不是渲染结果）
+ * - 表格包一层 .table-wrap：圆角与横向滚动才裁得住，宽表不会把版面撑破
+ *
+ * 幂等：流式输出每帧都会重画一段正文，已经包过的节点直接跳过。
+ */
+function enhanceMarkdown(root: HTMLElement): void {
+  root.querySelectorAll('pre').forEach((pre) => {
+    if (pre.parentElement?.classList.contains('code-card')) return;
+    const code = pre.querySelector('code');
+    const m = /language-([\w+#.-]+)/.exec(code?.className || '');
+    const card = el('div', 'code-card');
+    const head = el('div', 'code-head');
+    const lang = el('span', 'code-lang');
+    lang.textContent = m ? m[1] : 'text';
+    const copy = el('button', 'code-copy');
+    copy.type = 'button';
+    copy.textContent = '复制';
+    copy.title = '复制这段代码';
+    copy.onclick = async () => {
+      const ok = await copyText(code?.textContent || '');
+      flashCopied(copy, null, ok);
+    };
+    head.append(lang, copy);
+    pre.replaceWith(card);
+    card.append(head, pre);
+  });
+
+  root.querySelectorAll('table').forEach((table) => {
+    if (table.parentElement?.classList.contains('table-wrap')) return;
+    const wrap = el('div', 'table-wrap');
+    table.replaceWith(wrap);
+    wrap.appendChild(table);
+  });
+}
+
+/** 一条助手消息的动作条：目前只有「复制」，复制的是模型原始 Markdown */
+function messageActions(raw: string): HTMLElement {
+  const box = el('div', 'turn-actions');
+  const copy = el('button', 'act-icon');
+  copy.type = 'button';
+  copy.title = '复制这条回答（Markdown）';
+  copy.innerHTML = ICON.copy;
+  const label = el('span');
+  label.textContent = '复制';
+  copy.appendChild(label);
+  copy.onclick = async () => {
+    const ok = await copyText(raw);
+    flashCopied(copy, label, ok);
+  };
+  box.appendChild(copy);
+  return box;
+}
+
+/** 任务的相对时间：侧栏一行放得下，又能一眼分出「刚刚 / 今天 / 更早」 */
+function relTime(at: number): string {
+  if (!at) return '';
+  const now = Date.now();
+  const diff = now - at;
+  if (diff < 60_000) return '刚刚';
+  if (diff < 60 * 60_000) return `${Math.floor(diff / 60_000)} 分`;
+  const start = new Date();
+  start.setHours(0, 0, 0, 0);
+  const today = start.getTime();
+  if (at >= today) {
+    const d = new Date(at);
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
+  if (at >= today - 86_400_000) return '昨天';
+  const d = new Date(at);
+  return d.getFullYear() === start.getFullYear() ? `${d.getMonth() + 1}/${d.getDate()}` : `${d.getFullYear()}/${d.getMonth() + 1}`;
+}
+
 const chat = $<HTMLDivElement>('#chat');
 const inner = el('div', 'chat-inner');
 chat.appendChild(inner);
@@ -394,14 +528,40 @@ let groups = loadGroups();
  */
 let taskListEntered = false;
 
+/** 侧栏搜索词。只按标题/工作区过滤本地列表，不请求任何东西 */
+let taskQuery = '';
+
+function taskMatches(t: Task, q: string): boolean {
+  if (!q) return true;
+  return t.title.toLowerCase().includes(q) || workspaceLabel(taskWorkspace(t)).toLowerCase().includes(q);
+}
+
+/** 顶栏中间那条任务名。空任务（还没发第一句）留空，让位给页签与设置 */
+function syncTopTitle(): void {
+  const node = $<HTMLElement>('#topTitle');
+  const task = currentTask();
+  node.textContent = task?.title ?? '';
+  node.title = task?.title ?? '';
+}
+
 function renderTasks(): void {
   const list = $<HTMLDivElement>('#taskList');
   list.classList.toggle('enter', !taskListEntered);
   taskListEntered = true;
   list.innerHTML = '';
+  syncTopTitle();
   if (!tasks.length) {
     const tip = el('div', 'side-empty');
     tip.textContent = '还没有任务。发一句话就开一个。';
+    list.appendChild(tip);
+    return;
+  }
+
+  const q = taskQuery.trim().toLowerCase();
+  const visible = q ? tasks.filter((t) => taskMatches(t, q)) : tasks;
+  if (!visible.length) {
+    const tip = el('div', 'side-empty');
+    tip.textContent = `没有匹配「${taskQuery.trim()}」的任务。`;
     list.appendChild(tip);
     return;
   }
@@ -410,7 +570,7 @@ function renderTasks(): void {
   // 具体项目通常更常用，先看到它们。
   const order: string[] = [];
   const byGroup = new Map<string, Task[]>();
-  for (const t of tasks) {
+  for (const t of visible) {
     const k = groupKey(taskWorkspace(t));
     if (!byGroup.has(k)) {
       byGroup.set(k, []);
@@ -428,12 +588,14 @@ function renderTasks(): void {
   for (const key of order) {
     const rows = byGroup.get(key)!;
     const ws = rows[0] ? taskWorkspace(rows[0]) : null;
-    const collapsed = groups[key] === true;
+    // 搜索时强制展开：用户找的是标题，不是分组状态
+    const collapsed = !q && groups[key] === true;
 
     const head = el('div', `group-head${collapsed ? ' collapsed' : ''}`);
     head.title = ws && ws !== 'general' ? ws : workspaceLabel(ws);
     const caret = el('span', 'group-caret');
-    caret.textContent = '▾';
+    // 箭头由 CSS 画（边框转角），这里不再塞 ▾：10px 的字符会糊成一个点
+    caret.setAttribute('aria-hidden', 'true');
     const gname = el('span', 'group-name');
     gname.textContent = workspaceLabel(ws);
     const gcount = el('span', 'group-count');
@@ -462,11 +624,16 @@ function renderTasks(): void {
 }
 
 function taskRow(task: Task, index = 0): HTMLElement {
-  const row = el('div', `task${task.id === activeId ? ' active' : ''}`);
+  // 后台还在跑的任务要能看见：用户切到别处后，不能连「谁在干活」都忘了
+  const running = Boolean(liveRun && liveRun.taskId === task.id);
+  const row = el('div', `task${task.id === activeId ? ' active' : ''}${running ? ' running' : ''}`);
   row.style.setProperty('--i', String(index));
   row.title = task.title;
   const title = el('span', 'task-title');
   title.textContent = task.title;
+  const time = el('span', 'task-time');
+  time.textContent = relTime(task.at);
+  time.title = new Date(task.at).toLocaleString();
   const del = el('button', 'task-del');
   del.textContent = '✕';
   del.title = '删除任务';
@@ -480,10 +647,30 @@ function taskRow(task: Task, index = 0): HTMLElement {
     saveTasks();
     renderTasks();
   };
-  row.append(title, del);
+  row.append(title);
+  if (running) {
+    const dot = el('span', 'task-busy');
+    dot.title = '这一轮还在跑';
+    row.appendChild(dot);
+  }
+  row.append(time, del);
   row.onclick = () => openTask(task.id);
+  // 键盘也要能切任务：侧栏是主要导航，只有鼠标能用等于把键盘用户挡在外面
+  row.tabIndex = 0;
+  row.setAttribute('role', 'button');
+  row.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    e.preventDefault();
+    openTask(task.id);
+  });
   return row;
 }
+
+// 搜索词只影响侧栏列表：输入即过滤，回车不做任何事（没有远端搜索这回事）
+$<HTMLInputElement>('#taskSearch').addEventListener('input', (e) => {
+  taskQuery = (e.target as HTMLInputElement).value;
+  renderTasks();
+});
 
 /* ---------------- 视图切换 ---------------- */
 
@@ -597,7 +784,28 @@ $<HTMLButtonElement>('#aboutCheck').addEventListener('click', async () => {
 function scrollBottom(force = false): void {
   const nearBottom = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 80;
   if (force || nearBottom) chat.scrollTop = chat.scrollHeight;
+  syncToBottom();
 }
+
+/**
+ * 「回到底部」只在离底部足够远时出现。
+ *
+ * 阈值（160px，约三四行）比自动跟随的阈值（80px）大：刚往上滑一点点时不该冒出
+ * 一个按钮，那会让界面看起来一直在动；真要翻回去读时才把它当成出口。
+ */
+const toBottom = $<HTMLButtonElement>('#toBottom');
+
+function syncToBottom(): void {
+  const away = chat.scrollHeight - chat.scrollTop - chat.clientHeight > 160;
+  toBottom.classList.toggle('show', away);
+}
+
+chat.addEventListener('scroll', syncToBottom, { passive: true });
+window.addEventListener('resize', syncToBottom);
+toBottom.addEventListener('click', () => {
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  chat.scrollTo({ top: chat.scrollHeight, behavior: reduce ? 'auto' : 'smooth' });
+});
 
 // 空状态里的快捷入口：直接替用户把第一句话写好，省得对着空框发呆
 const QUICK_STARTS = [
@@ -701,7 +909,9 @@ function renderHistory(task: Task | null): void {
     }
     const body = el('div', 'msg-bot md');
     body.innerHTML = bot.content ? markdownToHtml(bot.content) : '（没有输出）';
+    enhanceMarkdown(body);
     turn.appendChild(body);
+    if (bot.content) turn.appendChild(messageActions(bot.content));
     inner.appendChild(turn);
   }
 
@@ -712,7 +922,9 @@ function renderHistory(task: Task | null): void {
     // 切回来时秒表要接着走（ticker 是全局的，通常还在转；这里兜一手）
     startTicker();
   }
-  scrollBottom();
+  // 打开一条对话就该停在最新一句上：整段 DOM 刚重建过，scrollTop 归零，
+  // 不强制到底的话长对话会从最早一轮开始，接着聊还得自己滚下来
+  scrollBottom(true);
 }
 
 /**
@@ -819,6 +1031,7 @@ function processBlock(segs: SavedSegment[]): HTMLElement {
       if (!seg.text.trim()) continue;
       const bubble = el('div', 'msg-bot md process-text');
       bubble.innerHTML = markdownToHtml(seg.text);
+      enhanceMarkdown(bubble);
       body.appendChild(bubble);
       continue;
     }
@@ -961,6 +1174,7 @@ function buildLiveTurn(live: LiveRun): HTMLElement {
     if (seg.kind === 'text') {
       const bubble = el('div', 'msg-bot md');
       if (seg.text) bubble.innerHTML = markdownToHtml(seg.text);
+      enhanceMarkdown(bubble);
       turn.appendChild(bubble);
       continue;
     }
@@ -1709,7 +1923,7 @@ function syncComposer(): void {
   // 忙时这个按钮是「停下」，所以不能禁用——否则唯一的出口被自己关掉了
   btn.disabled = false;
   btn.dataset.mode = busy ? 'stop' : 'send';
-  btn.textContent = busy ? '■' : '↑';
+  btn.innerHTML = busy ? ICON.stop : ICON.send;
   btn.title = busy ? '暂停这一轮' : '发送（Enter）';
   btn.setAttribute('aria-label', busy ? '暂停这一轮' : '发送');
   $<HTMLTextAreaElement>('#input').placeholder = busy
@@ -2287,6 +2501,7 @@ function forceFinish(taskId: string, message: string): void {
   liveRun = null;
   setBusy(false);
   saveTasks();
+  renderTasks();
   if (activeId === taskId) renderHistory(currentTask());
   scrollBottom();
 }
@@ -2353,6 +2568,8 @@ async function send(text: string): Promise<void> {
     started: Date.now(),
   };
   inner.appendChild(buildLiveTurn(liveRun));
+  // liveRun 立起来之后再画一次侧栏：这一条要带上「正在跑」的小红点
+  renderTasks();
   setBusy(true);
   startTicker();
   armWatchdog(task.id);
@@ -2405,6 +2622,8 @@ async function send(text: string): Promise<void> {
   liveRun = null;
   setBusy(false);
   saveTasks();
+  // 小红点收掉：这一轮已经结束，侧栏不该还显示它在跑
+  renderTasks();
 
   // 用户若已切走，就别把人拽回来；等他切回来时 renderHistory 会画出完整记录
   if (activeId === task.id) {
